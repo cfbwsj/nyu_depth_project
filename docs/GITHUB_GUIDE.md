@@ -192,14 +192,14 @@ git push origin main
 训练完成本身不会产生代码提交。要保存真实实验摘要，可把小体积指标和配置复制到单独的 `reports/` 目录，再提交这些文件：
 
 ```bash
-mkdir -p reports/resunet_full
-cp outputs/nyu_resunet_full_test/metrics.json reports/resunet_full/
-cp runs/nyu_resunet_full/config.json reports/resunet_full/
-cp runs/nyu_resunet_full/history.csv reports/resunet_full/
-cp runs/nyu_resunet_full/summary.json reports/resunet_full/
-python -m pip freeze > reports/resunet_full/environment.txt
-git rev-parse HEAD > reports/resunet_full/code_commit.txt
-git add reports/resunet_full
+mkdir -p reports/dav2_head
+cp artifacts/final_test/metrics.json reports/dav2_head/
+cp artifacts/dav2_head/config.json reports/dav2_head/
+cp artifacts/dav2_head/history.csv reports/dav2_head/
+cp artifacts/dav2_head/summary.json reports/dav2_head/
+python -m pip freeze > reports/dav2_head/environment.txt
+git rev-parse HEAD > reports/dav2_head/code_commit.txt
+git add reports/dav2_head
 git diff --cached --stat
 git commit -m "Add measured NYU experiment summary"
 git push origin main

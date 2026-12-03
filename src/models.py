@@ -1,129 +1,161 @@
+"""A local, pretrained metric-depth model shared by training and inference.
+
+Image preprocessing belongs to the pretrained checkpoint. Predictions are metres;
+resizing predictions and choosing an evaluation depth range belong to the caller.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
 import torch
+from PIL import Image
 from torch import nn
-import torch.nn.functional as F
 
 
-class ConvBlock(nn.Module):
-    def __init__(self, in_channels, out_channels):
-        super().__init__()
-        self.block = nn.Sequential(
-            nn.Conv2d(in_channels, out_channels, 3, padding=1, bias=False),
-            nn.BatchNorm2d(out_channels), nn.ReLU(inplace=True),
-            nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False),
-            nn.BatchNorm2d(out_channels), nn.ReLU(inplace=True),
-        )
+class MetricDepthModel(nn.Module):
+    """Depth Anything V2 indoor metric checkpoint, loaded entirely offline.
 
-    def forward(self, x):
-        return self.block(x)
-
-
-class ResidualBlock(nn.Module):
-    def __init__(self, in_channels, out_channels, stride=1):
-        super().__init__()
-        self.conv1 = nn.Conv2d(in_channels, out_channels, 3, stride, 1, bias=False)
-        self.bn1 = nn.BatchNorm2d(out_channels)
-        self.conv2 = nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False)
-        self.bn2 = nn.BatchNorm2d(out_channels)
-        self.relu = nn.ReLU(inplace=True)
-        self.skip = nn.Identity() if stride == 1 and in_channels == out_channels else nn.Sequential(
-            nn.Conv2d(in_channels, out_channels, 1, stride, bias=False),
-            nn.BatchNorm2d(out_channels),
-        )
-
-    def forward(self, x):
-        residual = self.skip(x)
-        x = self.relu(self.bn1(self.conv1(x)))
-        x = self.bn2(self.conv2(x))
-        return self.relu(x + residual)
-
-
-class DecoderBlock(nn.Module):
-    def __init__(self, in_channels, skip_channels, out_channels):
-        super().__init__()
-        self.conv = ConvBlock(in_channels + skip_channels, out_channels)
-
-    def forward(self, x, skip):
-        x = F.interpolate(x, size=skip.shape[-2:], mode="bilinear", align_corners=False)
-        return self.conv(torch.cat((x, skip), dim=1))
-
-
-class UNetDepth(nn.Module):
-    """U-Net baseline for metric depth regression."""
-    def __init__(self, min_depth=0.1, max_depth=10.0, base=16):
-        super().__init__()
-        self.min_depth, self.max_depth = min_depth, max_depth
-        self.pool = nn.MaxPool2d(2)
-        self.e1 = ConvBlock(3, base)
-        self.e2 = ConvBlock(base, base * 2)
-        self.e3 = ConvBlock(base * 2, base * 4)
-        self.e4 = ConvBlock(base * 4, base * 8)
-        self.mid = ConvBlock(base * 8, base * 12)
-        self.d4 = DecoderBlock(base * 12, base * 8, base * 8)
-        self.d3 = DecoderBlock(base * 8, base * 4, base * 4)
-        self.d2 = DecoderBlock(base * 4, base * 2, base * 2)
-        self.d1 = DecoderBlock(base * 2, base, base)
-        self.head = nn.Conv2d(base, 1, 1)
-        nn.init.constant_(self.head.bias, -1.0)
-
-    def forward(self, x):
-        s1 = self.e1(x)
-        s2 = self.e2(self.pool(s1))
-        s3 = self.e3(self.pool(s2))
-        s4 = self.e4(self.pool(s3))
-        z = self.mid(self.pool(s4))
-        z = self.d4(z, s4)
-        z = self.d3(z, s3)
-        z = self.d2(z, s2)
-        z = self.d1(z, s1)
-        return self.min_depth + torch.sigmoid(self.head(z)) * (self.max_depth - self.min_depth)
-
-
-class ResUNetDepth(nn.Module):
-    """Compact ResNet-18-style encoder with a U-Net skip decoder.
-
-    Four residual stages use [2, 2, 2, 2] basic blocks. The encoder is trained
-    from scratch, so this project does not depend on downloading pretrained weights.
+    ``head`` trains the DPT neck/head while keeping the pretrained backbone frozen
+    and in evaluation mode. ``full`` also fine-tunes the backbone. ``forward``
+    accepts normalized BCHW pixels from ``processor`` and returns B1HW metres at
+    the model's working resolution; it never clips to the NYU evaluation limit.
     """
-    def __init__(self, min_depth=0.1, max_depth=10.0, width=16):
+
+    def __init__(self, model_dir, train_mode="head", input_size=518):
         super().__init__()
-        self.min_depth, self.max_depth = min_depth, max_depth
-        self.stem = nn.Sequential(
-            nn.Conv2d(3, width, 3, padding=1, bias=False),
-            nn.BatchNorm2d(width), nn.ReLU(inplace=True),
+        if (
+            not isinstance(input_size, int)
+            or isinstance(input_size, bool)
+            or input_size < 28
+            or input_size % 14
+        ):
+            raise ValueError(
+                "input_size must be an integer >=28 and divisible by the backbone patch size 14"
+            )
+        directory = Path(model_dir).expanduser().resolve()
+        required = ("config.json", "preprocessor_config.json", "provenance.json")
+        missing = [name for name in required if not (directory / name).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Incomplete local metric checkpoint at {directory}: missing {', '.join(missing)}. "
+                "Run scripts/download_model.py first. Runtime loading never downloads weights."
+            )
+        config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+        provenance = json.loads((directory / "provenance.json").read_text(encoding="utf-8"))
+        if (
+            config.get("model_type") != "depth_anything"
+            or config.get("depth_estimation_type") != "metric"
+        ):
+            raise ValueError(
+                "Expected a Depth Anything metric checkpoint; relative-depth weights cannot produce metres"
+            )
+        if config.get("max_depth") != 20:
+            raise ValueError(
+                "Expected the indoor checkpoint's max_depth=20; do not replace it with NYU's 10 m evaluation cap"
+            )
+        if not provenance.get("model_id") or not provenance.get("revision"):
+            raise ValueError(
+                "provenance.json must identify the source model and immutable revision"
+            )
+        if not list(directory.glob("*.safetensors")):
+            raise FileNotFoundError(
+                f"No safetensors weights in {directory}; run scripts/download_model.py"
+            )
+        # Lazy import allows data validation and lightweight tests without loading
+        # the Transformers vision stack or touching a model cache.
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+
+        self.processor = AutoImageProcessor.from_pretrained(
+            str(directory),
+            local_files_only=True,
+            trust_remote_code=False,
+            use_fast=False,
+            size={"height": input_size, "width": input_size},
+            keep_aspect_ratio=True,
+            ensure_multiple_of=14,
         )
-        self.layer1 = self._make_layer(width, width, 2, 1)
-        self.layer2 = self._make_layer(width, width * 2, 2, 2)
-        self.layer3 = self._make_layer(width * 2, width * 4, 2, 2)
-        self.layer4 = self._make_layer(width * 4, width * 8, 2, 2)
-        self.dec3 = DecoderBlock(width * 8, width * 4, width * 4)
-        self.dec2 = DecoderBlock(width * 4, width * 2, width * 2)
-        self.dec1 = DecoderBlock(width * 2, width, width)
-        self.dec0 = DecoderBlock(width, width, width)
-        self.head = nn.Conv2d(width, 1, 1)
-        nn.init.constant_(self.head.bias, -1.0)
+        self.network = AutoModelForDepthEstimation.from_pretrained(
+            str(directory),
+            local_files_only=True,
+            trust_remote_code=False,
+            use_safetensors=True,
+        )
+        if not hasattr(self.network, "backbone"):
+            raise ValueError("This checkpoint does not expose the expected DINOv2 backbone")
+        self.model_spec = {
+            "architecture": "DepthAnythingV2MetricIndoor",
+            "model_dir": str(directory),
+            "model_id": provenance["model_id"],
+            "revision": provenance["revision"],
+            "license": provenance.get("license", "unknown"),
+            "input_size": input_size,
+            "patch_size": 14,
+            "output_units": "metres",
+            "model_max_depth": float(self.network.config.max_depth),
+            "parameters": sum(p.numel() for p in self.network.parameters()),
+        }
+        self.set_train_mode(train_mode)
 
-    @staticmethod
-    def _make_layer(in_channels, out_channels, blocks, stride):
-        layers = [ResidualBlock(in_channels, out_channels, stride)]
-        layers.extend(ResidualBlock(out_channels, out_channels) for _ in range(blocks - 1))
-        return nn.Sequential(*layers)
+    def prepare_image(self, image: Image.Image) -> torch.Tensor:
+        """Return a CPU CHW tensor using the checkpoint's RGB normalization."""
+        if not isinstance(image, Image.Image):
+            raise TypeError("prepare_image expects a PIL.Image")
+        return self.processor(images=image.convert("RGB"), return_tensors="pt")["pixel_values"][0]
 
-    def forward(self, x):
-        s0 = self.stem(x)
-        s1 = self.layer1(s0)
-        s2 = self.layer2(s1)
-        s3 = self.layer3(s2)
-        z = self.layer4(s3)
-        z = self.dec3(z, s3)
-        z = self.dec2(z, s2)
-        z = self.dec1(z, s1)
-        z = self.dec0(z, s0)
-        return self.min_depth + torch.sigmoid(self.head(z)) * (self.max_depth - self.min_depth)
+    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        if pixel_values.ndim != 4 or pixel_values.shape[1] != 3:
+            raise ValueError("Expected normalized RGB tensor with shape [batch,3,height,width]")
+        if any(size % 14 for size in pixel_values.shape[-2:]):
+            raise ValueError(
+                "Input height and width must be divisible by 14; use the checkpoint processor"
+            )
+        depth = self.network(pixel_values=pixel_values).predicted_depth
+        return depth.unsqueeze(1)
 
+    def set_train_mode(self, mode: str):
+        if mode not in ("head", "full"):
+            raise ValueError("train_mode must be 'head' or 'full'")
+        self.train_mode = mode
+        self.network.requires_grad_(True)
+        if mode == "head":
+            self.network.backbone.requires_grad_(False)
+        self.model_spec["train_mode"] = mode
+        self.model_spec["trainable_parameters"] = sum(
+            p.numel() for p in self.parameters() if p.requires_grad
+        )
+        self.train(self.training)
+        return self
 
-def build_model(name, min_depth=0.1, max_depth=10.0):
-    if name == "unet":
-        return UNetDepth(min_depth, max_depth)
-    if name == "resunet":
-        return ResUNetDepth(min_depth, max_depth)
-    raise ValueError(f"Unsupported model: {name}")
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if getattr(self, "train_mode", None) == "head":
+            self.network.backbone.eval()
+        return self
+
+    def optimizer_groups(self, backbone_lr: float, head_lr: float, weight_decay: float):
+        """Disjoint trainable groups, with no decay on biases or norm vectors."""
+        if not all(math.isfinite(x) for x in (backbone_lr, head_lr, weight_decay)):
+            raise ValueError("Optimizer settings must be finite")
+        if backbone_lr <= 0 or head_lr <= 0 or weight_decay < 0:
+            raise ValueError("Learning rates must be positive and weight_decay nonnegative")
+        groups = {}
+        for name, parameter in self.network.named_parameters():
+            if not parameter.requires_grad:
+                continue
+            part = "backbone" if name.startswith("backbone.") else "head"
+            decay = parameter.ndim > 1 and not name.endswith(".bias")
+            key = (part, decay)
+            if key not in groups:
+                groups[key] = {
+                    "params": [],
+                    "lr": backbone_lr if part == "backbone" else head_lr,
+                    "weight_decay": weight_decay if decay else 0.0,
+                    "name": f"{part}_{'decay' if decay else 'no_decay'}",
+                }
+            groups[key]["params"].append(parameter)
+        if not groups:
+            raise ValueError("Model has no trainable parameters")
+        return list(groups.values())

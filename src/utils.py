@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -68,21 +69,35 @@ def save_depth_visualization(rgb, target, pred, out_path, max_depth=10.0):
     rgb = np.clip(rgb.transpose(1, 2, 0), 0, 1)
     target = target.squeeze()
     pred = pred.squeeze()
-    valid = np.isfinite(target) & (target > 0)
+    valid = np.isfinite(target) & (target > 0.1) & (target <= max_depth)
     error = np.where(valid, np.abs(pred - target), np.nan)
-    fig, axes = plt.subplots(1, 4, figsize=(14, 3.6))
+    fig = plt.figure(figsize=(15, 4.3), layout="constrained")
+    grid = fig.add_gridspec(2, 4, height_ratios=(1, 0.055))
+    axes = [fig.add_subplot(grid[0, column]) for column in range(4)]
     axes[0].imshow(rgb)
     axes[0].set_title("RGB")
     axes[1].imshow(np.where(valid, target, np.nan), cmap="magma", vmin=0.1, vmax=max_depth)
     axes[1].set_title("Ground truth (m)")
-    axes[2].imshow(pred, cmap="magma", vmin=0.1, vmax=max_depth)
+    depth_im = axes[2].imshow(pred, cmap="magma", vmin=0.1, vmax=max_depth)
     axes[2].set_title("Prediction (m)")
     im = axes[3].imshow(error, cmap="inferno", vmin=0, vmax=2)
     axes[3].set_title("Absolute error (m)")
-    fig.colorbar(im, ax=axes[3], fraction=0.046, pad=0.04)
+    fig.colorbar(
+        depth_im,
+        cax=fig.add_subplot(grid[1, 1:3]),
+        orientation="horizontal",
+        label="Depth (m), shared scale",
+        extend="max",
+    )
+    fig.colorbar(
+        im,
+        cax=fig.add_subplot(grid[1, 3]),
+        orientation="horizontal",
+        label="Absolute error (m)",
+        extend="max",
+    )
     for ax in axes:
         ax.axis("off")
-    fig.tight_layout()
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=160)
     plt.close(fig)
@@ -109,6 +124,8 @@ def depth_to_pointcloud(rgb_chw, depth, out_path, max_depth=10.0):
         f.write("property float x\nproperty float y\nproperty float z\n")
         f.write("property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
         for point, color in zip(points, colors):
-            f.write(f"{point[0]:.6f} {point[1]:.6f} {point[2]:.6f} "
-                    f"{color[0]} {color[1]} {color[2]}\n")
+            f.write(
+                f"{point[0]:.6f} {point[1]:.6f} {point[2]:.6f} "
+                f"{color[0]} {color[1]} {color[2]}\n"
+            )
     return points, colors

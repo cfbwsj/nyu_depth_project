@@ -27,14 +27,19 @@ def check_dataset(root, expect_official_counts=False):
                 if path in seen:
                     raise ValueError(f"Duplicate or overlapping split entry: {path}")
                 seen.add(path)
-            _, _, valid, name = dataset[index]
-            count = int(valid.sum())
+            sample = dataset[index]
+            count = int(sample["valid"].sum())
             if count == 0:
-                raise ValueError(f"No valid depth in {split}/{name}; expected millimetres")
+                raise ValueError(
+                    f"No valid depth in {split}/{sample['name']}; expected millimetres"
+                )
             pixels += count
-        result[split] = {"samples": len(dataset), "valid_pixels_at_240x320": pixels}
+        result[split] = {"samples": len(dataset), "valid_pixels_at_native_resolution": pixels}
     if expect_official_counts:
-        if result["train"]["samples"] + result["val"]["samples"] != 795 or result["test"]["samples"] != 654:
+        if (
+            result["train"]["samples"] + result["val"]["samples"] != 795
+            or result["test"]["samples"] != 654
+        ):
             raise ValueError("Official export must have 795 train+val and 654 test pairs")
     return result
 

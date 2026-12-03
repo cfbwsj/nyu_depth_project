@@ -1,86 +1,28 @@
-NYU Depth V2 终端命令速查
-
-详细说明：docs/GITHUB_GUIDE.md 和 docs/CLOUD_GUIDE.md。
-本文件不创建真实仓库；账号、服务器地址和数据路径须由你替换。
-
-一 Windows PowerShell：首次提交（只执行一次）
-
-Set-Location -LiteralPath 'D:\zhuomian\读研期间\nyu_depth_project'
-git init -b main
-git config user.name "你的提交显示名"
-git config user.email "你的GitHub邮箱"
-git config core.autocrlf false
-git add .
-git diff --cached --stat
-git commit -m "Initial NYU depth project"
-
-二 A CLI 创建并推送（与 B 二选一）
-
-winget install --id GitHub.cli -e --source winget
-# 安装后重开终端，重新进入项目目录
-gh auth login --hostname github.com --git-protocol https --web
-gh auth setup-git
-gh repo create YOUR_GITHUB_USER/nyu_depth_project --private --source=. --remote=origin --push
-
-二 B 网页创建并推送（与 A 二选一）
-
-# 浏览器打开 https://github.com/new，创建空仓库，不勾选 README / gitignore / license
-git remote add origin https://github.com/YOUR_GITHUB_USER/nyu_depth_project.git
-git push -u origin main
-
-三 Ubuntu Bash：拉取与环境
-
-# 私有仓库先配置认证，具体见 CLOUD_GUIDE.md
-mkdir -p ~/projects
-cd ~/projects
-git clone https://github.com/YOUR_GITHUB_USER/nyu_depth_project.git
-cd nyu_depth_project
-sudo apt-get update
-sudo apt-get install -y git curl unzip tmux python3-venv python3-pip
-python3 -m venv .venv
+cd /home/iusl/nyu_depth_project
 source .venv/bin/activate
-python -m pip install --upgrade pip
-# GPU 示例适用于支持 CUDA 12.1 wheel 的显卡和驱动；新显卡见完整教程
-python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
-# 无 GPU 时，将上一行替换为：
-# python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+export DATA_ROOT="$PWD/data/raw_nyu/nyu-depth-png"
+
+# 环境和数据
 python -m pip install -r requirements-dev.txt
-python -m pytest -q
-python scripts/smoke_test.py
-
-四 下载数据
-
-bash scripts/download_nyu.sh
-SPLIT_FILE=$(find "$PWD/data/raw_nyu" -name splits.json -print -quit)
-test -n "$SPLIT_FILE" || { echo '未找到 splits.json'; exit 1; }
-export DATA_ROOT=$(dirname "$SPLIT_FILE")
+python -m pip check
 python scripts/check_data.py --data "$DATA_ROOT" --expect-official-counts
+python -m pytest -q
 
-五 正式训练（长任务建议按完整教程使用 tmux）
+# 下载与性能验证
+python scripts/download_model.py --size large
+python scripts/benchmark.py --data "$DATA_ROOT" --train-step --out artifacts/benchmark_large
 
-python -u scripts/train.py --data "$DATA_ROOT" --out runs/nyu_resunet_full --model resunet --loss full --epochs 50 --batch-size 4 --height 240 --width 320 --max-depth 10 --lr 0.0002
+# 官方预训练验证基线（输出目录须为空）
+python scripts/evaluate.py --data "$DATA_ROOT" --split val --out artifacts/pretrained_val
 
-六 中断恢复（只在需要续训时运行；epochs 是总目标）
+# 可选微调，默认冻结骨干；保存 epoch0 最佳候选，自动早停
+python scripts/train.py --data "$DATA_ROOT" --out artifacts/dav2_head --epochs 20
 
-python -u scripts/train.py --data "$DATA_ROOT" --out runs/nyu_resunet_full --model resunet --loss full --epochs 50 --batch-size 4 --height 240 --width 320 --max-depth 10 --lr 0.0002 --resume runs/nyu_resunet_full/last.pt
+# 续训，保持其他配置一致；已早停的任务需新开实验
+python scripts/train.py --data "$DATA_ROOT" --out artifacts/dav2_head --epochs 30 --resume artifacts/dav2_head/last.pt
 
-七 测试与预测
+# 最终选定模型后再测 test
+python scripts/evaluate.py --data "$DATA_ROOT" --split test --checkpoint artifacts/dav2_head/best.pt --out artifacts/final_test
 
-python scripts/evaluate.py --data "$DATA_ROOT" --checkpoint runs/nyu_resunet_full/best.pt --out outputs/nyu_resunet_full_test --batch-size 4
-python scripts/predict.py --image /替换为真实图片绝对路径.png --checkpoint runs/nyu_resunet_full/best.pt --out outputs/single_image
-
-八 可选三组实验
-
-EPOCHS=50 BATCH_SIZE=4 HEIGHT=240 WIDTH=320 WORKERS=4 bash scripts/run_experiments.sh "$DATA_ROOT"
-
-九 代码更新后推送
-
-git status
-git add src scripts tests docs README.md requirements.txt requirements-dev.txt RUN_COMMANDS.txt .gitignore .gitattributes
-git diff --cached --stat
-git commit -m "Update NYU project"
-git push origin main
-
-只训练而未改代码时，不会有可提交的代码更改。实验摘要的保存方法见 GitHub 教程。
-显存不足时降低 batch size 为 2 或 1，分辨率改为 160x224，改动配置后使用新的 --out。
-DATA_ROOT 变量不会跨 SSH 会话保存，每次重新登录后需激活环境并设置数据路径。
+# 官方预训练单图推理；微调模型可增加 --checkpoint
+python scripts/predict.py --image /path/to/image.jpg --out artifacts/prediction

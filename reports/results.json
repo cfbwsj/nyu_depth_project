@@ -1,0 +1,69 @@
+{
+  "metrics": {
+    "rmse": 0.3079090088844983,
+    "mae": 0.2200425489389569,
+    "abs_rel": 0.08155978540025578,
+    "sq_rel": 0.038016219306064906,
+    "rmse_log": 0.10528600924622884,
+    "log10": 0.03495868111077379,
+    "delta1": 0.948704504037476,
+    "delta2": 0.9922199673576624,
+    "delta3": 0.9981197198481405,
+    "global_rmse": 0.36979799063674434,
+    "samples": 654,
+    "valid_pixels": 156018240,
+    "loss": 0.9073803428480749,
+    "elapsed_seconds": 47.8247922629962
+  },
+  "split": "test",
+  "model": {
+    "architecture": "DepthAnythingV2MetricIndoor",
+    "model_id": "depth-anything/Depth-Anything-V2-Metric-Indoor-Large-hf",
+    "revision": "d2fc6a93601aabb1139a3bf0ebfcb4e89c67817f",
+    "license": "cc-by-nc-4.0",
+    "input_size": 518,
+    "patch_size": 14,
+    "output_units": "metres",
+    "model_max_depth": 20.0,
+    "parameters": 335315649,
+    "train_mode": "head",
+    "trainable_parameters": 30947009
+  },
+  "checkpoint_epoch": 18,
+  "checkpoint": "local best.pt; weights excluded from Git",
+  "protocol": {
+    "name": "nyu-native-eigen-per-image-v1",
+    "ground_truth_resolution": "native (NYU 480x640)",
+    "prediction_resize": "bilinear, align_corners=False",
+    "crop": "Eigen y=[45,471),x=[41,601) at 480x640",
+    "valid_depth_m": "0.1 < GT <= 10",
+    "prediction_clip_m": [
+      0.1,
+      10.0
+    ],
+    "aggregation": "per-image mean; global_rmse additionally reported",
+    "scale_alignment": false,
+    "test_time_augmentation": false,
+    "precision": "none",
+    "preprocessing": "Transformers/Pillow checkpoint processor; RGB, aspect preserved, patch multiple 14",
+    "split_sha256": "500448ab1eed426220607207f97bfac1a0ca9a3d3b30cb129f3bf6dbea8a6ab5"
+  },
+  "checkpoint_sha256": "153815e90167966cd1f4ba934c628c4baa1909c0bf6e993a37e67d5eae146833",
+  "selection": {
+    "criterion": "minimum validation RMSE",
+    "epoch": 18,
+    "validation": {
+      "epoch": "18",
+      "train_loss": "0.7959566114665745",
+      "val_loss": "0.9439307928085328",
+      "val_rmse": "0.3046826329022718",
+      "val_abs_rel": "0.08145457803473455",
+      "val_delta1": "0.945027508802817",
+      "lr": "1e-05",
+      "optimizer_updates": "90",
+      "seconds": "33.317370379008935"
+    },
+    "training_epochs": 20,
+    "test_used_for_selection": false
+  }
+}

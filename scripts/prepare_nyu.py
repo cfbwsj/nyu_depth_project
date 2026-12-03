@@ -18,8 +18,10 @@ DEPTH_EXTS = (".png",)
 def locate_root(source: Path) -> Path:
     candidates = [source] + [p.parent for p in source.rglob("images") if p.is_dir()]
     for candidate in candidates:
-        if all((candidate / p).is_dir() for p in
-               ("images/train", "images/val", "depth/train", "depth/val")):
+        if all(
+            (candidate / p).is_dir()
+            for p in ("images/train", "images/val", "depth/train", "depth/val")
+        ):
             return candidate
     raise FileNotFoundError(
         "Could not find images/{train,val} and depth/{train,val} under " + str(source)
@@ -33,15 +35,23 @@ def pair_split(root: Path, source_split: str):
     pairs = []
     missing = []
     for image in images:
-        depth = next((depth_dir / (image.stem + ext) for ext in DEPTH_EXTS
-                      if (depth_dir / (image.stem + ext)).is_file()), None)
+        depth = next(
+            (
+                depth_dir / (image.stem + ext)
+                for ext in DEPTH_EXTS
+                if (depth_dir / (image.stem + ext)).is_file()
+            ),
+            None,
+        )
         if depth is None:
             missing.append(image.name)
         else:
-            pairs.append({
-                "image": image.relative_to(root).as_posix(),
-                "depth": depth.relative_to(root).as_posix(),
-            })
+            pairs.append(
+                {
+                    "image": image.relative_to(root).as_posix(),
+                    "depth": depth.relative_to(root).as_posix(),
+                }
+            )
     if missing:
         raise FileNotFoundError(
             f"{len(missing)} RGB files have no matching depth map; first missing: {missing[:5]}"
@@ -54,8 +64,12 @@ def pair_split(root: Path, source_split: str):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True, help="Extracted NYU PNG archive directory")
-    parser.add_argument("--val-ratio", type=float, default=0.1,
-                        help="Fraction of the 795-image training split reserved for validation")
+    parser.add_argument(
+        "--val-ratio",
+        type=float,
+        default=0.1,
+        help="Fraction of the 795-image training split reserved for validation",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0.05 <= args.val_ratio <= 0.3:
@@ -90,8 +104,10 @@ def main():
     print(f"Test         : {len(splits['test'])}")
     print(f"Split file   : {out_file}")
     if len(source_train) != 795 or len(source_test) != 654:
-        print("WARNING: expected 795 source-train and 654 source-test pairs. "
-              "Check that the downloaded archive is the labeled NYU Depth V2 PNG export.")
+        print(
+            "WARNING: expected 795 source-train and 654 source-test pairs. "
+            "Check that the downloaded archive is the labeled NYU Depth V2 PNG export."
+        )
 
 
 if __name__ == "__main__":
